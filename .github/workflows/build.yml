@@ -121,6 +121,7 @@ jobs:
           import android.widget.*;
           import androidx.media3.common.Player;
           import androidx.media3.session.*;
+          import androidx.media3.session.MediaController;
           import com.google.common.util.concurrent.ListenableFuture;
 
           public class MainActivity extends Activity {
