@@ -63,19 +63,19 @@ jobs:
           public class RadioService extends MediaSessionService {
             static final String SRR = "https://stream4.srr.ro:8443/";
             static final String[][] S = {
-              {"România Actualități", SRR + "romania-actualitati"},
-              {"România Cultural", SRR + "romania-cultural"},
-              {"România Muzical", SRR + "romania-muzical"},
-              {"Antena Satelor", SRR + "antena-satelor"},
-              {"Europa FM", "https://astreaming.edi.ro:8443/EuropaFM_aac"},
-              {"Kiss FM", "https://live.kissfm.ro/kissfm.aacp"},
-              {"Magic FM", "https://live.kissfm.ro/magicfm.aacp"},
-              {"Virgin Radio", "https://astreaming.edi.ro:8443/VirginRadio_aac"},
-              {"Pro FM", "https://edge126.rcs-rds.ro/profm/profm.mp3"},
-              {"Digi FM", "https://edge76.rcs-rds.ro/digifm/digifm.mp3"},
-              {"Radio ZU", "https://live7digi.antenaplay.ro/radiozu/radiozu.m3u8"},
-              {"National FM", "https://asculta.nationalfm.ro:9102/nfm2"},
-              {"Guerrilla", "https://live.guerrillaradio.ro:8443/guerrilla.aac"}
+              {"România Actualități", SRR + "romania-actualitati", "romania-actualitati.ro"},
+              {"România Cultural", SRR + "romania-cultural", "radioromaniacultural.ro"},
+              {"România Muzical", SRR + "romania-muzical", "romania-muzical.ro"},
+              {"Antena Satelor", SRR + "antena-satelor", "antenasatelor.ro"},
+              {"Europa FM", "https://astreaming.edi.ro:8443/EuropaFM_aac", "europafm.ro"},
+              {"Kiss FM", "https://live.kissfm.ro/kissfm.aacp", "kissfm.ro"},
+              {"Magic FM", "https://live.kissfm.ro/magicfm.aacp", "magicfm.ro"},
+              {"Virgin Radio", "https://astreaming.edi.ro:8443/VirginRadio_aac", "virginradio.ro"},
+              {"Pro FM", "https://edge126.rcs-rds.ro/profm/profm.mp3", "profm.ro"},
+              {"Digi FM", "https://edge76.rcs-rds.ro/digifm/digifm.mp3", "digifm.ro"},
+              {"Radio ZU", "https://live7digi.antenaplay.ro/radiozu/radiozu.m3u8", "radiozu.ro"},
+              {"National FM", "https://asculta.nationalfm.ro:9102/nfm2", "nationalfm.ro"},
+              {"Guerrilla", "https://live.guerrillaradio.ro:8443/guerrilla.aac", "guerrillaradio.ro"}
             };
             private MediaSession session;
 
@@ -115,63 +115,144 @@ jobs:
           package ro.radioauto;
           import android.app.Activity;
           import android.content.ComponentName;
-          import android.content.res.ColorStateList;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Color;
+          import android.graphics.drawable.*;
           import android.os.Bundle;
+          import android.text.TextUtils;
+          import android.view.Gravity;
           import android.view.View;
+          import android.view.ViewGroup;
           import android.widget.*;
           import androidx.media3.common.Player;
-          import androidx.media3.session.*;
           import androidx.media3.session.MediaController;
+          import androidx.media3.session.SessionToken;
           import com.google.common.util.concurrent.ListenableFuture;
+          import java.io.*;
+          import java.net.URL;
+          import java.util.concurrent.*;
 
           public class MainActivity extends Activity {
+            private final Bitmap[] logos = new Bitmap[RadioService.S.length];
+            private final ExecutorService io = Executors.newFixedThreadPool(4);
             private ListenableFuture<MediaController> future;
             private MediaController c;
-            private TextView status;
-            private final Button[] buttons = new Button[RadioService.S.length];
+            private TextView now;
+            private Button toggle;
+            private int current = -1;
+            private boolean autoPlay;
+            private int logoSize;
 
-            private Button button(String text) {
-              Button b = new Button(this);
-              b.setText(text);
-              b.setTextSize(22);
-              b.setAllCaps(false);
-              return b;
+            private final BaseAdapter adapter = new BaseAdapter() {
+              @Override public int getCount() { return RadioService.S.length; }
+              @Override public Object getItem(int i) { return RadioService.S[i]; }
+              @Override public long getItemId(int i) { return i; }
+              @Override public View getView(int i, View old, ViewGroup parent) {
+                TextView t = old != null ? (TextView) old : new TextView(MainActivity.this);
+                t.setText(RadioService.S[i][0]);
+                t.setTextColor(Color.WHITE);
+                t.setTextSize(14);
+                t.setGravity(Gravity.CENTER);
+                t.setLines(2);
+                t.setEllipsize(TextUtils.TruncateAt.END);
+                t.setPadding(dp(4), dp(10), dp(4), dp(8));
+                t.setMinHeight(logoSize + dp(70));
+                t.setCompoundDrawablePadding(dp(8));
+                t.setBackground(box(i == current ? 0xFF1565C0 : 0xFF2C2C2E));
+                t.setCompoundDrawables(null, logo(i, logoSize), null, null);
+                return t;
+              }
+            };
+
+            private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+            private GradientDrawable box(int color) {
+              GradientDrawable g = new GradientDrawable();
+              g.setColor(color);
+              g.setCornerRadius(dp(14));
+              return g;
+            }
+
+            private Drawable logo(int i, int size) {
+              if (logos[i] == null) return null;
+              LayerDrawable d = new LayerDrawable(new Drawable[]{
+                  box(Color.WHITE), new BitmapDrawable(getResources(), logos[i])});
+              d.setLayerInset(1, dp(6), dp(6), dp(6), dp(6));
+              d.setBounds(0, 0, size, size);
+              return d;
             }
 
             @Override protected void onCreate(Bundle state) {
               super.onCreate(state);
+              autoPlay = state == null;
               LinearLayout root = new LinearLayout(this);
               root.setOrientation(LinearLayout.VERTICAL);
-              root.setPadding(16, 16, 16, 16);
-              LinearLayout top = new LinearLayout(this);
-              status = new TextView(this);
-              status.setTextSize(24);
-              top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-              Button toggle = button("Play / Stop");
+              root.setBackgroundColor(0xFF121212);
+              GridView grid = new GridView(this);
+              int width = getResources().getDisplayMetrics().widthPixels;
+              int cols = Math.max(4, width / dp(170));
+              logoSize = Math.min(dp(120), width / cols - dp(24));
+              grid.setNumColumns(cols);
+              grid.setHorizontalSpacing(dp(8));
+              grid.setVerticalSpacing(dp(8));
+              grid.setPadding(dp(8), dp(8), dp(8), dp(8));
+              grid.setAdapter(adapter);
+              grid.setOnItemClickListener((a, v, i, id) -> play(i));
+              root.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+
+              LinearLayout bar = new LinearLayout(this);
+              bar.setBackgroundColor(0xFF0D47A1);
+              bar.setPadding(dp(16), dp(8), dp(16), dp(8));
+              bar.setGravity(Gravity.CENTER_VERTICAL);
+              now = new TextView(this);
+              now.setTextColor(Color.WHITE);
+              now.setTextSize(20);
+              now.setMaxLines(2);
+              now.setEllipsize(TextUtils.TruncateAt.END);
+              now.setGravity(Gravity.CENTER_VERTICAL);
+              now.setCompoundDrawablePadding(dp(16));
+              bar.addView(now, new LinearLayout.LayoutParams(0, -2, 1));
+              toggle = new Button(this);
+              toggle.setText("Play");
+              toggle.setTextSize(24);
               toggle.setOnClickListener(v -> {
                 if (c == null) return;
-                if (c.getPlayWhenReady() && c.getPlaybackState() != Player.STATE_IDLE) c.stop();
+                if (isOn()) c.stop();
                 else play(c.getCurrentMediaItemIndex());
               });
-              top.addView(toggle);
-              root.addView(top);
-              LinearLayout row = null;
-              int cells = (buttons.length + 3) / 4 * 4;
-              for (int i = 0; i < cells; i++) {
-                if (i % 4 == 0) {
-                  row = new LinearLayout(this);
-                  root.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
-                }
-                View v = new View(this);
-                if (i < buttons.length) {
-                  final int k = i;
-                  buttons[i] = button(RadioService.S[i][0]);
-                  buttons[i].setOnClickListener(x -> play(k));
-                  v = buttons[i];
-                }
-                row.addView(v, new LinearLayout.LayoutParams(0, -1, 1));
-              }
+              bar.addView(toggle, new LinearLayout.LayoutParams(dp(140), dp(72)));
+              root.addView(bar);
               setContentView(root);
+              for (int i = 0; i < logos.length; i++) loadLogo(i);
+            }
+
+            private void loadLogo(int i) {
+              String site = RadioService.S[i][2];
+              File f = new File(getFilesDir(), site);
+              io.execute(() -> {
+                Bitmap b = f.exists() ? BitmapFactory.decodeFile(f.getPath()) : null;
+                if (b == null) {
+                  try (InputStream in = new URL("https://www.google.com/s2/favicons?sz=128&domain=" + site).openStream()) {
+                    b = BitmapFactory.decodeStream(in);
+                    if (b != null) try (OutputStream out = new FileOutputStream(f)) {
+                      b.compress(Bitmap.CompressFormat.PNG, 100, out);
+                    }
+                  } catch (Exception e) {
+                    // tile keeps the name only
+                  }
+                }
+                Bitmap result = b;
+                runOnUiThread(() -> {
+                  logos[i] = result;
+                  adapter.notifyDataSetChanged();
+                  refresh();
+                });
+              });
+            }
+
+            private boolean isOn() {
+              return c.getPlayWhenReady() && c.getPlaybackState() != Player.STATE_IDLE;
             }
 
             private void play(int i) {
@@ -183,13 +264,15 @@ jobs:
 
             private void refresh() {
               if (c == null) return;
-              int i = c.getCurrentMediaItemIndex();
-              String s = c.getPlayerError() != null ? "unavailable"
+              current = c.getCurrentMediaItemIndex();
+              CharSequence song = c.getMediaMetadata().title;
+              CharSequence s = c.getPlayerError() != null ? "unavailable"
                   : c.getPlaybackState() == Player.STATE_BUFFERING ? "connecting…"
-                  : c.isPlaying() ? "playing" : "stopped";
-              status.setText(RadioService.S[i][0] + " · " + s);
-              for (int k = 0; k < buttons.length; k++)
-                buttons[k].setBackgroundTintList(ColorStateList.valueOf(k == i ? 0xFF1565C0 : 0xFF333333));
+                  : !c.isPlaying() ? "stopped" : song != null ? song : "playing";
+              now.setText(RadioService.S[current][0] + "\n" + s);
+              now.setCompoundDrawables(logo(current, dp(72)), null, null, null);
+              toggle.setText(isOn() ? "Stop" : "Play");
+              adapter.notifyDataSetChanged();
             }
 
             @Override protected void onStart() {
@@ -202,12 +285,34 @@ jobs:
                   c.addListener(new Player.Listener() {
                     @Override public void onEvents(Player p, Player.Events e) { refresh(); }
                   });
+                  if (autoPlay && !isOn()) play(c.getCurrentMediaItemIndex());
+                  autoPlay = false;
                   refresh();
                 } catch (Exception e) {
-                  status.setText("Player error");
+                  now.setText("Player error");
                 }
               }, getMainExecutor());
             }
+
+            @Override protected void onStop() {
+              MediaController.releaseFuture(future);
+              c = null;
+              super.onStop();
+            }
+
+            @Override protected void onDestroy() {
+              io.shutdown();
+              super.onDestroy();
+            }
+          }
+          EOF
+      - name: Build
+        run: gradle -p app assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: RadioRO-apk
+          path: app/build/outputs/apk/debug/*.apk
+
 
             @Override protected void onStop() {
               MediaController.releaseFuture(future);
