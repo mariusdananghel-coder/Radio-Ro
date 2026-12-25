@@ -1,0 +1,223 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v5
+        with: {gradle-version: '8.7'}
+      - name: Create project
+        run: |
+          J=app/src/main/java/ro/radioauto
+          mkdir -p $J
+          cat > app/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'app'
+          EOF
+          echo 'android.useAndroidX=true' > app/gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'ro.radioauto'
+            compileSdk 34
+            defaultConfig { applicationId 'ro.radioauto'; minSdk 29; targetSdk 33; versionCode 1; versionName '1.0' }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          dependencies {
+            implementation 'androidx.media3:media3-exoplayer:1.4.1'
+            implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+            implementation 'androidx.media3:media3-session:1.4.1'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.WAKE_LOCK"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <application android:label="Radio RO" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".RadioService" android:exported="true" android:foregroundServiceType="mediaPlayback">
+                <intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > $J/RadioService.java <<'EOF'
+          package ro.radioauto;
+          import android.app.PendingIntent;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import androidx.media3.common.*;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.session.*;
+          import java.util.*;
+
+          public class RadioService extends MediaSessionService {
+            static final String SRR = "https://stream4.srr.ro:8443/";
+            static final String[][] S = {
+              {"România Actualități", SRR + "romania-actualitati"},
+              {"România Cultural", SRR + "romania-cultural"},
+              {"România Muzical", SRR + "romania-muzical"},
+              {"Antena Satelor", SRR + "antena-satelor"},
+              {"Europa FM", "https://astreaming.edi.ro:8443/EuropaFM_aac"},
+              {"Kiss FM", "https://live.kissfm.ro/kissfm.aacp"},
+              {"Magic FM", "https://live.kissfm.ro/magicfm.aacp"},
+              {"Virgin Radio", "https://astreaming.edi.ro:8443/VirginRadio_aac"},
+              {"Pro FM", "https://edge126.rcs-rds.ro/profm/profm.mp3"},
+              {"Digi FM", "https://edge76.rcs-rds.ro/digifm/digifm.mp3"},
+              {"Radio ZU", "https://live7digi.antenaplay.ro/radiozu/radiozu.m3u8"},
+              {"National FM", "https://asculta.nationalfm.ro:9102/nfm2"},
+              {"Guerrilla", "https://live.guerrillaradio.ro:8443/guerrilla.aac"}
+            };
+            private MediaSession session;
+
+            @Override public void onCreate() {
+              super.onCreate();
+              ExoPlayer p = new ExoPlayer.Builder(this).build();
+              p.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                  .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true);
+              p.setWakeMode(C.WAKE_MODE_NETWORK);
+              SharedPreferences sp = getSharedPreferences("radio", MODE_PRIVATE);
+              List<MediaItem> items = new ArrayList<>();
+              for (String[] s : S)
+                items.add(new MediaItem.Builder().setUri(s[1])
+                    .setMediaMetadata(new MediaMetadata.Builder().setStation(s[0]).setArtist(s[0]).build()).build());
+              p.setMediaItems(items, Math.min(sp.getInt("last", 0), S.length - 1), C.TIME_UNSET);
+              p.setRepeatMode(Player.REPEAT_MODE_ONE);
+              p.addListener(new Player.Listener() {
+                @Override public void onMediaItemTransition(MediaItem m, int reason) {
+                  sp.edit().putInt("last", p.getCurrentMediaItemIndex()).apply();
+                  if (p.getPlaybackState() == Player.STATE_IDLE && p.getPlayWhenReady()) p.prepare();
+                }
+              });
+              session = new MediaSession.Builder(this, p).setSessionActivity(PendingIntent.getActivity(
+                  this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE)).build();
+            }
+
+            @Override public MediaSession onGetSession(MediaSession.ControllerInfo info) { return session; }
+
+            @Override public void onDestroy() {
+              session.getPlayer().release();
+              session.release();
+              super.onDestroy();
+            }
+          }
+          EOF
+          cat > $J/MainActivity.java <<'EOF'
+          package ro.radioauto;
+          import android.app.Activity;
+          import android.content.ComponentName;
+          import android.content.res.ColorStateList;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.widget.*;
+          import androidx.media3.common.Player;
+          import androidx.media3.session.*;
+          import com.google.common.util.concurrent.ListenableFuture;
+
+          public class MainActivity extends Activity {
+            private ListenableFuture<MediaController> future;
+            private MediaController c;
+            private TextView status;
+            private final Button[] buttons = new Button[RadioService.S.length];
+
+            private Button button(String text) {
+              Button b = new Button(this);
+              b.setText(text);
+              b.setTextSize(22);
+              b.setAllCaps(false);
+              return b;
+            }
+
+            @Override protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              LinearLayout root = new LinearLayout(this);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setPadding(16, 16, 16, 16);
+              LinearLayout top = new LinearLayout(this);
+              status = new TextView(this);
+              status.setTextSize(24);
+              top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+              Button toggle = button("Play / Stop");
+              toggle.setOnClickListener(v -> {
+                if (c == null) return;
+                if (c.getPlayWhenReady() && c.getPlaybackState() != Player.STATE_IDLE) c.stop();
+                else play(c.getCurrentMediaItemIndex());
+              });
+              top.addView(toggle);
+              root.addView(top);
+              LinearLayout row = null;
+              int cells = (buttons.length + 3) / 4 * 4;
+              for (int i = 0; i < cells; i++) {
+                if (i % 4 == 0) {
+                  row = new LinearLayout(this);
+                  root.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
+                }
+                View v = new View(this);
+                if (i < buttons.length) {
+                  final int k = i;
+                  buttons[i] = button(RadioService.S[i][0]);
+                  buttons[i].setOnClickListener(x -> play(k));
+                  v = buttons[i];
+                }
+                row.addView(v, new LinearLayout.LayoutParams(0, -1, 1));
+              }
+              setContentView(root);
+            }
+
+            private void play(int i) {
+              if (c == null) return;
+              c.seekToDefaultPosition(i);
+              c.prepare();
+              c.play();
+            }
+
+            private void refresh() {
+              if (c == null) return;
+              int i = c.getCurrentMediaItemIndex();
+              String s = c.getPlayerError() != null ? "unavailable"
+                  : c.getPlaybackState() == Player.STATE_BUFFERING ? "connecting…"
+                  : c.isPlaying() ? "playing" : "stopped";
+              status.setText(RadioService.S[i][0] + " · " + s);
+              for (int k = 0; k < buttons.length; k++)
+                buttons[k].setBackgroundTintList(ColorStateList.valueOf(k == i ? 0xFF1565C0 : 0xFF333333));
+            }
+
+            @Override protected void onStart() {
+              super.onStart();
+              future = new MediaController.Builder(this,
+                  new SessionToken(this, new ComponentName(this, RadioService.class))).buildAsync();
+              future.addListener(() -> {
+                try {
+                  c = future.get();
+                  c.addListener(new Player.Listener() {
+                    @Override public void onEvents(Player p, Player.Events e) { refresh(); }
+                  });
+                  refresh();
+                } catch (Exception e) {
+                  status.setText("Player error");
+                }
+              }, getMainExecutor());
+            }
+
+            @Override protected void onStop() {
+              MediaController.releaseFuture(future);
+              c = null;
+              super.onStop();
+            }
+          }
+          EOF
+      - name: Build
+        run: gradle -p app assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: RadioRO-apk
+          path: app/build/outputs/apk/debug/*.apk
