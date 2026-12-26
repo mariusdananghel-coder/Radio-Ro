@@ -72,17 +72,11 @@ jobs:
               {"Pro FM", "https://edge126.rcs-rds.ro/profm/profm.mp3", "profm.ro"},
               {"Rock FM", "https://live.rockfm.ro/rockfm.aacp", "rockfm.ro"},
               {"Virgin Radio", "https://astreaming.edi.ro:8443/VirginRadio_aac", "virginradio.ro"},
-              {"Antena Satelor", "https://stream4.srr.ro:8443/antena-satelor", "antenasatelor.ro"},
-              {"România Cultural", "https://stream4.srr.ro:8443/romania-cultural", "radioromaniacultural.ro"},
               {"Radio Impuls", "https://live.radio-impuls.ro/stream", "radioimpuls.ro"},
-              {"România Iași", "http://89.238.227.6:8202/", "radioiasi.ro"},
               {"Oltenia-Craiova", "http://89.238.227.6:8370/", "radiooltenia.ro"},
-              {"România Timișoara", "https://stream4.srr.ro:8443/timisoara-fm", "radiotimisoara.ro"},
               {"Național FM", "https://asculta.nationalfm.ro:9102/nfm2", "nationalfm.ro"},
               {"Guerrilla", "https://live.guerrillaradio.ro:8443/guerrilla.aac", "guerrillaradio.ro"},
               {"Itsy Bitsy", "http://live.itsybitsy.ro:8000/itsybitsy", "itsybitsy.ro"},
-              {"România Cluj", "http://89.238.227.6:8384/", "radiocluj.ro"},
-              {"Târgu Mureș", "http://streaming.radiomures.ro:8302/", "radiomures.ro"}
             };
             private MediaSession session;
 
@@ -219,19 +213,39 @@ jobs:
               now.setEllipsize(TextUtils.TruncateAt.END);
               now.setGravity(Gravity.CENTER_VERTICAL);
               now.setCompoundDrawablePadding(dp(16));
-              bar.addView(now, new LinearLayout.LayoutParams(0, -2, 1));
-              toggle = new Button(this);
-              toggle.setText("Play");
-              toggle.setTextSize(24);
+              boolean wide = width >= dp(600);
+              bar.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+              bar.addView(now, new LinearLayout.LayoutParams(wide ? 0 : -1, -2, wide ? 1 : 0));
+              toggle = control("Play");
               toggle.setOnClickListener(v -> {
                 if (c == null) return;
                 if (isOn()) c.stop();
                 else play(c.getCurrentMediaItemIndex());
               });
-              bar.addView(toggle, new LinearLayout.LayoutParams(dp(140), dp(72)));
+              Button prev = control("Prev");
+              prev.setOnClickListener(v -> step(-1));
+              Button next = control("Next");
+              next.setOnClickListener(v -> step(1));
+              LinearLayout controls = new LinearLayout(this);
+              for (Button b : new Button[]{prev, toggle, next})
+                controls.addView(b, new LinearLayout.LayoutParams(wide ? dp(120) : 0, dp(72), wide ? 0 : 1));
+              bar.addView(controls, new LinearLayout.LayoutParams(wide ? -2 : -1, -2));
               root.addView(bar);
               setContentView(root);
               for (int i = 0; i < logos.length; i++) loadLogo(i);
+            }
+
+            private Button control(String text) {
+              Button b = new Button(this);
+              b.setText(text);
+              b.setTextSize(22);
+              return b;
+            }
+
+            private void step(int d) {
+              if (c == null) return;
+              int n = RadioService.S.length;
+              play((c.getCurrentMediaItemIndex() + d + n) % n);
             }
 
             private void loadLogo(int i) {
