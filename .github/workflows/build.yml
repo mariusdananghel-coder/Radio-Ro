@@ -312,18 +312,3 @@ jobs:
         with:
           name: RadioRO-apk
           path: app/build/outputs/apk/debug/*.apk
-
-
-            @Override protected void onStop() {
-              MediaController.releaseFuture(future);
-              c = null;
-              super.onStop();
-            }
-          }
-          EOF
-      - name: Build
-        run: gradle -p app assembleDebug
-      - uses: actions/upload-artifact@v6
-        with:
-          name: RadioRO-apk
-          path: app/build/outputs/apk/debug/*.apk
