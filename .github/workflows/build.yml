@@ -96,7 +96,11 @@ jobs:
               p.addListener(new Player.Listener() {
                 @Override public void onMediaItemTransition(MediaItem m, int reason) {
                   sp.edit().putInt("last", p.getCurrentMediaItemIndex()).apply();
-                  if (p.getPlaybackState() == Player.STATE_IDLE && p.getPlayWhenReady()) p.prepare();
+                  if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) return;
+                  // A wheel change must play, even if the car pauses right after the key press
+                  Runnable start = () -> { p.prepare(); p.play(); };
+                  start.run();
+                  new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(start, 1200);
                 }
               });
               session = new MediaSession.Builder(this, p).setSessionActivity(PendingIntent.getActivity(
@@ -116,6 +120,8 @@ jobs:
           package ro.radioauto;
           import android.app.Activity;
           import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.res.Configuration;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
           import android.graphics.Color;
@@ -184,6 +190,13 @@ jobs:
               return d;
             }
 
+            // Large screens such as the head unit get everything at double size; phones stay as they are
+            @Override protected void attachBaseContext(Context base) {
+              Configuration cfg = new Configuration(base.getResources().getConfiguration());
+              if (cfg.screenWidthDp >= 900) cfg.densityDpi *= 2;
+              super.attachBaseContext(base.createConfigurationContext(cfg));
+            }
+            
             @Override protected void onCreate(Bundle state) {
               super.onCreate(state);
               autoPlay = state == null;
@@ -254,7 +267,7 @@ jobs:
               io.execute(() -> {
                 Bitmap b = f.exists() ? BitmapFactory.decodeFile(f.getPath()) : null;
                 if (b == null) {
-                  try (InputStream in = new URL("https://www.google.com/s2/favicons?sz=128&domain=" + site).openStream()) {
+                  try (InputStream in = new URL("https://www.google.com/s2/favicons?sz=256&domain=" + site).openStream()) {
                     b = BitmapFactory.decodeStream(in);
                     if (b != null) try (OutputStream out = new FileOutputStream(f)) {
                       b.compress(Bitmap.CompressFormat.PNG, 100, out);
