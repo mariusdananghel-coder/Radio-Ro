@@ -30,6 +30,7 @@ jobs:
             implementation 'androidx.media3:media3-exoplayer:1.4.1'
             implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
             implementation 'androidx.media3:media3-session:1.4.1'
+            implementation 'androidx.media3:media3-datasource:1.4.1'
           }
           EOF
           mkdir -p app/src/main/res/xml
@@ -65,7 +66,11 @@ jobs:
           import android.net.Uri;
           import android.os.Bundle;
           import androidx.media3.common.*;
+          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.exoplayer.DefaultLoadControl;
           import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+          import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
           import androidx.media3.session.*;
           import com.google.common.collect.ImmutableList;
           import com.google.common.util.concurrent.Futures;
@@ -90,6 +95,35 @@ jobs:
               {"Itsy Bitsy", "http://live.itsybitsy.ro:8000/itsybitsy", "itsybitsy.ro"}
             };
             private MediaLibrarySession session;
+            private static final int RETRY_MS = 20000, MAX_RETRIES = 3;
+            private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+            private Runnable retry;
+            private boolean retryPending;
+            private int retries;
+            private int round; // changes when a pending check is no longer wanted
+          
+            // Real test: the car can show Wi-Fi as connected while there is no internet behind it
+            private static boolean internetWorks() {
+              try {
+                java.net.HttpURLConnection h = (java.net.HttpURLConnection)
+                    new java.net.URL("https://www.google.com/generate_204").openConnection();
+                h.setConnectTimeout(5000);
+                h.setReadTimeout(5000);
+                h.setUseCaches(false);
+                int code = h.getResponseCode();
+                h.disconnect();
+                return code == 204;
+              } catch (Exception e) {
+                return false;
+              }
+            }
+          
+            private void cancelRetry() {
+              round++;
+              handler.removeCallbacks(retry);
+              retryPending = false;
+              retries = 0;
+            }
 
             private static int indexOf(String id, int otherwise) {
               for (int i = 0; i < S.length; i++) if (S[i][0].equals(id)) return i;
@@ -103,7 +137,15 @@ jobs:
 
             @Override public void onCreate() {
               super.onCreate();
-              ExoPlayer p = new ExoPlayer.Builder(this).build();
+              // Start playing once 3 s of audio is buffered
+              DefaultLoadControl buffer = new DefaultLoadControl.Builder()
+                  .setBufferDurationsMs(50000, 50000, 3000, 3000).build();
+              // Network errors never stop the player; the 20 s check below decides what to do
+              DefaultMediaSourceFactory sources = new DefaultMediaSourceFactory(this)
+                  .setDataSourceFactory(new DefaultHttpDataSource.Factory().setReadTimeoutMs(15000))
+                  .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(Integer.MAX_VALUE));
+              ExoPlayer p = new ExoPlayer.Builder(this)
+                  .setLoadControl(buffer).setMediaSourceFactory(sources).build();
               p.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                   .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true);
               p.setWakeMode(C.WAKE_MODE_NETWORK);
@@ -116,9 +158,39 @@ jobs:
                         .setIsBrowsable(false).setIsPlayable(true).build()).build());
               p.setMediaItems(items, indexOf("", sp.getInt("last", 0)), C.TIME_UNSET);
               p.setRepeatMode(Player.REPEAT_MODE_ONE);
+              // No sound for 20 s: reconnect and play. Still nothing after 3 retries: next station,
+              // but only while the internet works; without it, stay on this station
+              retry = () -> {
+                int started = round;
+                new Thread(() -> {
+                  boolean online = internetWorks();
+                  handler.post(() -> {
+                    if (started != round) return; // playing again, stopped or station changed
+                    retryPending = false;
+                    int station = p.getCurrentMediaItemIndex();
+                    if (!online) retries = 0;
+                    else if (retries < MAX_RETRIES) retries++;
+                    else { retries = 0; station = (station + 1) % S.length; }
+                    p.stop();
+                    p.seekToDefaultPosition(station);
+                    p.prepare();
+                    p.play();
+                  });
+                }).start();
+              };
               p.addListener(new Player.Listener() {
+                @Override public void onEvents(Player player, Player.Events events) {
+                  boolean wanted = p.getPlayWhenReady()
+                      && p.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE;
+                  if (!wanted || p.getPlaybackState() == Player.STATE_READY) cancelRetry();
+                  else if (!retryPending && (p.getPlaybackState() == Player.STATE_BUFFERING || p.getPlayerError() != null)) {
+                    retryPending = true;
+                    handler.postDelayed(retry, RETRY_MS);
+                  }
+                }
                 @Override public void onMediaItemTransition(MediaItem m, int reason) {
                   sp.edit().putInt("last", p.getCurrentMediaItemIndex()).apply();
+                  if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) cancelRetry();
                   if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) return;
                   // A wheel change must play, even if the car pauses right after the key press
                   Runnable start = () -> { p.prepare(); p.play(); };
@@ -160,6 +232,7 @@ jobs:
             @Override public MediaLibrarySession onGetSession(MediaSession.ControllerInfo info) { return session; }
 
             @Override public void onDestroy() {
+              cancelRetry();
               session.getPlayer().release();
               session.release();
               super.onDestroy();
@@ -171,6 +244,7 @@ jobs:
           import android.app.Activity;
           import android.content.ComponentName;
           import android.content.Context;
+          import android.content.res.ColorStateList;
           import android.content.res.Configuration;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
@@ -256,7 +330,7 @@ jobs:
               GridView grid = new GridView(this);
               int width = getResources().getDisplayMetrics().widthPixels;
               int cols = Math.max(4, width / dp(170));
-              logoSize = Math.min(dp(120), width / cols - dp(24));
+              logoSize = Math.min(dp(120), width / cols - dp(24)) * 4 / 5;
               grid.setNumColumns(cols);
               grid.setHorizontalSpacing(dp(8));
               grid.setVerticalSpacing(dp(8));
@@ -282,7 +356,7 @@ jobs:
               toggle = control("Play");
               toggle.setOnClickListener(v -> {
                 if (c == null) return;
-                if (isOn()) c.stop();
+                if (isOn()) { c.pause(); c.stop(); }
                 else play(c.getCurrentMediaItemIndex());
               });
               Button prev = control("Prev");
@@ -290,10 +364,18 @@ jobs:
               Button next = control("Next");
               next.setOnClickListener(v -> step(1));
               LinearLayout controls = new LinearLayout(this);
-              for (Button b : new Button[]{prev, toggle, next})
-                controls.addView(b, new LinearLayout.LayoutParams(wide ? dp(120) : 0, dp(72), wide ? 0 : 1));
-              bar.addView(controls, new LinearLayout.LayoutParams(wide ? -2 : -1, -2));
-              root.addView(bar);
+              for (Button b : new Button[]{prev, toggle, next}) {
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(96), dp(52));
+                size.setMargins(dp(2), 0, dp(2), 0);
+                controls.addView(b, size);
+              }
+              LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-2, -2);
+              row.gravity = Gravity.CENTER;
+              bar.addView(controls, row);
+              // Lift the bottom bar off the screen edge
+              LinearLayout.LayoutParams barPlace = new LinearLayout.LayoutParams(-1, -2);
+              barPlace.bottomMargin = dp(24);
+              root.addView(bar, barPlace);
               setContentView(root);
               for (int i = 0; i < logos.length; i++) loadLogo(i);
             }
@@ -301,7 +383,10 @@ jobs:
             private Button control(String text) {
               Button b = new Button(this);
               b.setText(text);
-              b.setTextSize(22);
+              b.setTextSize(19);
+              b.setTextColor(Color.WHITE);
+              b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), box(0xFF2C2C2E), null));
+              b.setPadding(0, 0, 0, 0);
               return b;
             }
 
@@ -336,7 +421,7 @@ jobs:
             }
 
             private boolean isOn() {
-              return c.getPlayWhenReady() && c.getPlaybackState() != Player.STATE_IDLE;
+              return c.getPlayWhenReady() && (c.getPlaybackState() != Player.STATE_IDLE || c.getPlayerError() != null);
             }
 
             private void play(int i) {
@@ -350,11 +435,11 @@ jobs:
               if (c == null) return;
               current = c.getCurrentMediaItemIndex();
               CharSequence song = c.getMediaMetadata().title;
-              CharSequence s = c.getPlayerError() != null ? "unavailable"
+              CharSequence s = c.getPlayerError() != null ? (c.getPlayWhenReady() ? "reconnecting…" : "unavailable")
                   : c.getPlaybackState() == Player.STATE_BUFFERING ? "connecting…"
                   : !c.isPlaying() ? "stopped" : song != null ? song : "playing";
               now.setText(RadioService.S[current][0] + "\n" + s);
-              now.setCompoundDrawables(logo(current, dp(72)), null, null, null);
+              now.setCompoundDrawables(logo(current, dp(58)), null, null, null);
               toggle.setText(isOn() ? "Stop" : "Play");
               adapter.notifyDataSetChanged();
             }
