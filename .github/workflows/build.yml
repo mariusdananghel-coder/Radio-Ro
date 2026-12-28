@@ -32,12 +32,14 @@ jobs:
             implementation 'androidx.media3:media3-session:1.4.1'
           }
           EOF
+          mkdir -p app/src/main/res/xml
+          echo '<automotiveApp><uses name="media"/></automotiveApp>' > app/src/main/res/xml/automotive_app_desc.xml
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="android.permission.WAKE_LOCK"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-            <application android:label="Radio RO" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <application android:label="Radio RO" android:usesCleartextTraffic="true" android:icon="@android:drawable/ic_media_play" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -45,8 +47,13 @@ jobs:
                 </intent-filter>
               </activity>
               <service android:name=".RadioService" android:exported="true" android:foregroundServiceType="mediaPlayback">
-                <intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter>
+                <intent-filter>
+                  <action android:name="androidx.media3.session.MediaLibraryService"/>
+                  <action android:name="androidx.media3.session.MediaSessionService"/>
+                  <action android:name="android.media.browse.MediaBrowserService"/>
+                </intent-filter>
               </service>
+              <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc"/>
             </application>
           </manifest>
           EOF
@@ -55,13 +62,17 @@ jobs:
           import android.app.PendingIntent;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Bundle;
           import androidx.media3.common.*;
           import androidx.media3.exoplayer.ExoPlayer;
           import androidx.media3.session.*;
+          import com.google.common.collect.ImmutableList;
+          import com.google.common.util.concurrent.Futures;
+          import com.google.common.util.concurrent.ListenableFuture;
           import java.util.*;
 
-          public class RadioService extends MediaSessionService {
-            static final String SRR = "https://stream4.srr.ro:8443/";
+          public class RadioService extends MediaLibraryService {
             static final String[][] S = {
               {"Kiss FM", "https://live.kissfm.ro/kissfm.aacp", "kissfm.ro"},
               {"Radio ZU", "https://live14digi.antenaplay.ro/radiozu/radiozu-48000.m3u8", "radiozu.ro"},
@@ -76,9 +87,19 @@ jobs:
               {"Oltenia-Craiova", "http://89.238.227.6:8370/", "radiooltenia.ro"},
               {"Național FM", "https://asculta.nationalfm.ro:9102/nfm2", "nationalfm.ro"},
               {"Guerrilla", "https://live.guerrillaradio.ro:8443/guerrilla.aac", "guerrillaradio.ro"},
-              {"Itsy Bitsy", "http://live.itsybitsy.ro:8000/itsybitsy", "itsybitsy.ro"},
+              {"Itsy Bitsy", "http://live.itsybitsy.ro:8000/itsybitsy", "itsybitsy.ro"}
             };
-            private MediaSession session;
+            private MediaLibrarySession session;
+
+            private static int indexOf(String id, int otherwise) {
+              for (int i = 0; i < S.length; i++) if (S[i][0].equals(id)) return i;
+              return Math.max(0, Math.min(otherwise, S.length - 1));
+            }
+
+            private static MediaItem root() {
+              return new MediaItem.Builder().setMediaId("root").setMediaMetadata(new MediaMetadata.Builder()
+                  .setTitle("Radio RO").setIsBrowsable(true).setIsPlayable(false).build()).build();
+            }
 
             @Override public void onCreate() {
               super.onCreate();
@@ -89,9 +110,11 @@ jobs:
               SharedPreferences sp = getSharedPreferences("radio", MODE_PRIVATE);
               List<MediaItem> items = new ArrayList<>();
               for (String[] s : S)
-                items.add(new MediaItem.Builder().setUri(s[1])
-                    .setMediaMetadata(new MediaMetadata.Builder().setStation(s[0]).setArtist(s[0]).build()).build());
-              p.setMediaItems(items, Math.min(sp.getInt("last", 0), S.length - 1), C.TIME_UNSET);
+                items.add(new MediaItem.Builder().setMediaId(s[0]).setUri(s[1])
+                    .setMediaMetadata(new MediaMetadata.Builder().setStation(s[0]).setArtist(s[0]).setDisplayTitle(s[0])
+                        .setArtworkUri(Uri.parse("https://www.google.com/s2/favicons?sz=128&domain=" + s[2]))
+                        .setIsBrowsable(false).setIsPlayable(true).build()).build());
+              p.setMediaItems(items, indexOf("", sp.getInt("last", 0)), C.TIME_UNSET);
               p.setRepeatMode(Player.REPEAT_MODE_ONE);
               p.addListener(new Player.Listener() {
                 @Override public void onMediaItemTransition(MediaItem m, int reason) {
@@ -103,11 +126,38 @@ jobs:
                   new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(start, 1200);
                 }
               });
-              session = new MediaSession.Builder(this, p).setSessionActivity(PendingIntent.getActivity(
+              // What Android Auto sees: one list of stations
+              MediaLibrarySession.Callback library = new MediaLibrarySession.Callback() {
+                @Override public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(
+                    MediaLibrarySession s, MediaSession.ControllerInfo browser, LibraryParams params) {
+                  Bundle grid = new Bundle();
+                  grid.putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 2);
+                  return Futures.immediateFuture(LibraryResult.ofItem(root(),
+                      new LibraryParams.Builder().setExtras(grid).build()));
+                }
+                @Override public ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> onGetChildren(
+                    MediaLibrarySession s, MediaSession.ControllerInfo browser, String parentId,
+                    int page, int pageSize, LibraryParams params) {
+                  return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items), params));
+                }
+                @Override public ListenableFuture<LibraryResult<MediaItem>> onGetItem(
+                    MediaLibrarySession s, MediaSession.ControllerInfo browser, String id) {
+                  MediaItem found = id.equals("root") ? root() : items.get(indexOf(id, 0));
+                  return Futures.immediateFuture(LibraryResult.ofItem(found, null));
+                }
+                @Override public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onSetMediaItems(
+                    MediaSession s, MediaSession.ControllerInfo controller, List<MediaItem> requested,
+                    int startIndex, long startPositionMs) {
+                  String id = requested.isEmpty() ? "" : requested.get(0).mediaId;
+                  return Futures.immediateFuture(new MediaSession.MediaItemsWithStartPosition(
+                      items, indexOf(id, sp.getInt("last", 0)), C.TIME_UNSET));
+                }
+              };
+              session = new MediaLibrarySession.Builder(this, p, library).setSessionActivity(PendingIntent.getActivity(
                   this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE)).build();
             }
 
-            @Override public MediaSession onGetSession(MediaSession.ControllerInfo info) { return session; }
+            @Override public MediaLibrarySession onGetSession(MediaSession.ControllerInfo info) { return session; }
 
             @Override public void onDestroy() {
               session.getPlayer().release();
